@@ -14,7 +14,15 @@ class Ship:
         """初始化飞船并设置其初始位置"""
 
         self.screen = ai_game.screen
+<<<<<<< HEAD
+<<<<<<< HEAD
+        self.settings = ai_game.mySettings
+=======
         self.settings = ai_game.settings
+>>>>>>> 9033d61e7ecebbe38dfa95274e33c88795190172
+=======
+        self.settings = ai_game.settings
+>>>>>>> 784558807086f17f7daecab3309a3392ab8b04c8
         self.screen_rect = ai_game.screen.get_rect()
 
         # 加载飞船图像并获取其外接矩形
@@ -45,3 +53,8 @@ class Ship:
     def blitme(self):
         """在指定位置绘制飞船"""
         self.screen.blit(self.image, self.rect)
+
+    def center_ship(self):
+        """让飞船在屏幕底端居中"""
+        self.rect.midbottom = self.screen_rect.midbottom
+        self.x = float(self.rect.x)
