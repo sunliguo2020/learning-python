@@ -10,8 +10,11 @@ from settings import Settings
 from ship import Ship
 from bullet import Bullet
 from alien import Alien
+<<<<<<< HEAD
+=======
 from time import sleep
 from game_stats import GameStats
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
 
 
 class AlienInvasion:
@@ -29,8 +32,11 @@ class AlienInvasion:
 
         # 设置背景颜色
         self.bg_color = (230, 230, 230)
+<<<<<<< HEAD
+=======
         # 创建一个用于存储游戏统计信息的实例
         self.stats = GameStats(self)
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
 
         self.ship = Ship(self)
         self.bullets = pygame.sprite.Group()
@@ -40,6 +46,23 @@ class AlienInvasion:
 
     def _create_fleet(self):
         """创建外星人群"""
+<<<<<<< HEAD
+        #创建一个外星人并计算一行可容纳多少个外星人
+        #外星人的间距为外星人宽度
+        alien = Alien(self)
+        alien_width = alien.rect.width
+        available_space_x = self.settings.screen_width - (2*alien_width)
+        number_aliens_x = available_space_x //(2*alien_width)
+        #创建第一行外星人。
+        for alien_number in range(number_aliens_x):
+            #创建一个外星人并将其加入当前行。
+            alien = Alien(self)
+            alien.x = alien_width +2 *alien_width *alien_number
+            alien.rect.x = alien.x
+            self.aliens.add(alien)
+        self.aliens.add(alien)
+
+=======
         # 创建一个外星人并计算一行可容纳多少个外星人
         # 外星人的间距为外星人宽度
         alien = Alien(self)
@@ -80,6 +103,7 @@ class AlienInvasion:
             alien.rect.y += self.settings.fleet_drop_speed
         self.settings.fleet_direction *= -1
 
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
     def _check_events(self):
         """响应按键和鼠标事件"""
 
@@ -94,13 +118,21 @@ class AlienInvasion:
 
     def _update_bullets(self):
         """更新子弹的位置并删除消失的子弹"""
+<<<<<<< HEAD
+        #更新子弹的位置
+=======
         # 更新子弹的位置
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
         self.bullets.update()
 
         # 删除消失的子弹
         for bullet in self.bullets.copy():
             if bullet.rect.bottom <= 0:
                 self.bullets.remove(bullet)
+<<<<<<< HEAD
+            # print(len(self.bullets))
+
+=======
 
         self._check_bullet_alien_collisions()
 
@@ -113,15 +145,21 @@ class AlienInvasion:
             # 删除现有的子弹并创建一群外星人。
             self.bullets.empty()
             self._create_fleet()
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
 
     def run_game(self):
         """开始游戏的主循环"""
         while True:
             self._check_events()
+<<<<<<< HEAD
+            self.ship.update()
+            self._update_bullets()
+=======
             if self.stats.game_active:
                 self.ship.update()
                 self._update_bullets()
                 self._update_aliens()
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
             self._update_screen()
 
     def _update_screen(self):
@@ -136,7 +174,11 @@ class AlienInvasion:
         # 让最近绘制的屏幕可见
         pygame.display.flip()
 
+<<<<<<< HEAD
+    def _check_keydown_events(self,event):
+=======
     def _check_keydown_events(self, event):
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
         """响应按键"""
         if event.key == pygame.K_RIGHT:
             self.ship.moving_right = True
@@ -147,7 +189,11 @@ class AlienInvasion:
         elif event.key == pygame.K_SPACE:
             self._fire_bullet()
 
+<<<<<<< HEAD
+    def _check_keyup_events(self,event):
+=======
     def _check_keyup_events(self, event):
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
         """响应松开"""
         if event.key == pygame.K_RIGHT:
             self.ship.moving_right = False
@@ -157,6 +203,12 @@ class AlienInvasion:
     def _fire_bullet(self):
         """"创建一颗子弹，并将其加入编组bullets."""
         if len(self.bullets) < self.settings.bullet_allowed:
+<<<<<<< HEAD
+
+            new_bullet =Bullet(self)
+            self.bullets.add(new_bullet)
+
+=======
             new_bullet = Bullet(self)
             self.bullets.add(new_bullet)
 
@@ -199,6 +251,7 @@ class AlienInvasion:
                 self._ship_hit()
                 break
 
+>>>>>>> 3834090fde219e5410786a486c94f6cf2329ea24
 
 if __name__ == "__main__":
     # 创建游戏实例并运行游戏
