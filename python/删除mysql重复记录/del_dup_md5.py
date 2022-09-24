@@ -3,8 +3,9 @@
 @author: sunliguo
 @contact: QQ376440229
 @Created on: 2022-07-31 7:27
+
 lost数据表中数据可能在guhua和kuandai中存在
-只判断md5sum的值相同，就可以删除lost中的数据库
+只判断md5sum的值相同，就可以删除lost中的数据。
 """
 import pymysql
 import math
@@ -59,12 +60,12 @@ if __name__ == '__main__':
 
     for item in loop_data_from_mysql(table='lost'):
         count += 1
-        if count <2:
+        if count <0:
             continue
         print(f"{count}:判断{item[1]}")
         id = item[0]
         md5sum = item[1]
-        sql2 = f'select md5sum from `kuandai` where `md5sum` = "{md5sum}"'
+        sql2 = f'select md5sum from `guhua` where `md5sum` = "{md5sum}"'
         # print(sql2)
         cur2.execute(sql2)
         result = cur2.fetchone()
