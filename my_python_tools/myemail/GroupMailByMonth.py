@@ -47,7 +47,6 @@ if __name__ == "__main__":
             # 返回message对象
             msg = get_message(mail_file_path)
             datestring = get_date(msg)
-
             if datestring is None:
                 continue
 
@@ -83,3 +82,4 @@ if __name__ == "__main__":
                 print("e:\\" + mail_month)
 
                 shutil.move(mail_file_path, "e:\\" + mail_month)
+
