@@ -1,7 +1,9 @@
-
-from django.contrib import admin
+from django.urls import path
+from . import views
 from django.urls import path
 
-urlpatterns = [
+from . import views
 
+urlpatterns = [
+    path('users/', views.user_list)
 ]
