@@ -39,4 +39,6 @@ geetest_ques_tips_tag.screenshot('geetest_ques_tips.png')
 # 5、背景geetest_bg
 geetest_bg_tag = driver.find_element(By.CLASS_NAME, 'geetest_bg')
 geetest_bg_tag.screenshot('geetest_bg.png')
+
+
 time.sleep(200)
