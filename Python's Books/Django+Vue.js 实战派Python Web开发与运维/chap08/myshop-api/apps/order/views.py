@@ -1,5 +1,3 @@
-# import transaction as transaction
-from django.db import transaction
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
