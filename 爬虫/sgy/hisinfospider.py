@@ -70,7 +70,7 @@ def personal_spider(idcard):
 if __name__ == '__main__':
     session = login(f'http://{BASE_HOST}/account/login/')
     for no, idcard in enumerate(yield_idcard()):
-        if no > 0:
+        if no > 440:
             print(no, ':', idcard)
             personal_spider(idcard)
             # hisifo_spider(idcard, 2021)

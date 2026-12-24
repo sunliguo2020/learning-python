@@ -42,7 +42,7 @@ if __name__ == "__main__":
     # 检测80端口
     print(f"\n检测 {target_host} 的80端口...")
     if check_port(target_host):
-        print("✅ 80端口已开放！")
+        print(f"{target_host}✅ 80端口已开放！")
 
         # 发送HTTP请求测试
         print("\n尝试发送HTTP请求...")

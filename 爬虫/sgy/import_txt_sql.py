@@ -3,22 +3,23 @@
 @author: sunliguo
 @contact: QQ376440229
 @Created on: 2025/7/3 14:08
-优化版数据导入脚本 - 内存安全版本
+优化版数据导入脚本 - 线程安全版本
 特点：
-1. 使用服务器端游标避免客户端内存爆炸
-2. 分批处理数据减少内存压力
-3. 增强错误处理和日志记录
-4. 自动重试机制
-5、只有在成功导入或记录已存在时删除文件
+1. 目录和表名均为必填项
+2. 每个线程独立数据库连接
+3. 内存友好的批处理
+4. 完善的错误处理
 """
+
 import logging
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-
 import MySQLdb
-from MySQLdb.cursors import SSCursor
+from MySQLdb import Error as MySQLdbError
+import psutil
 
 # 配置日志
 logging.basicConfig(
@@ -34,64 +35,56 @@ logger = logging.getLogger(__name__)
 
 class Config:
     """配置参数类"""
+    # 运行参数
     BATCH_SIZE = 500  # 每批处理文件数
-    COMMIT_INTERVAL = 100  # 每多少条提交一次
+    COMMIT_INTERVAL = 1000  # 每多少条提交一次
     MAX_RETRIES = 3  # 最大重试次数
     RETRY_DELAY = 10  # 重试延迟(秒)
     DB_TIMEOUT = 30  # 数据库操作超时(秒)
-    IDCARD_BATCH = 100000  # ID查询批次大小
+    MAX_WORKERS = 4  # 最大线程数（根据服务器配置调整）
     DELETE_PROCESSED_FILES = True  # 是否删除已处理的文件
+    DB_CONFIG = {
+        'host': '192.168.1.21',
+        'user': 'root',
+        'passwd': 'tongmingao',
+        'db': 'sgy',
+        'charset': 'utf8mb4',
+        'connect_timeout': 30
+    }
 
 
-class DataImporter:
-    """数据导入处理器"""
+class DatabaseManager:
+    """数据库连接管理"""
 
-    def __init__(self):
-        self.conn = None
-        self.stats = {
-            'total': 0,
-            'imported': 0,
-            'new_idcard': 0,
-            'existing_idcard': 0,
-            'duplicate': 0,
-            'error': 0,
-            'deleted': 0, # 记录删除文件数
-            'duplicate_deleted': 0 # 记录重复并删除的文件数
-        }
-
-    def create_db_connection(self):
-        """创建数据库连接"""
+    @staticmethod
+    def create_connection():
+        """创建新的数据库连接"""
         try:
-            self.conn = MySQLdb.connect(
-                host='192.168.1.21',
-                user='root',
-                passwd='tongmingao',
-                db='sgy',
-                charset='utf8mb4',
-                connect_timeout=Config.DB_TIMEOUT,
-                cursorclass=SSCursor,
-                init_command="SET SESSION wait_timeout=28800"
-            )
-            self.conn.autocommit(False)
-            logger.info("数据库连接成功")
-        except MySQLdb.Error as e:
+            conn = MySQLdb.connect(**Config.DB_CONFIG)
+            conn.autocommit(False)
+            return conn
+        except MySQLdbError as e:
             logger.error(f"数据库连接失败: {e}")
             raise
 
-    def get_existing_ids(self):
-        """分批获取已存在的idcard集合"""
+    @staticmethod
+    def get_existing_ids(conn, table_name):
+        """获取已存在的idcard集合（分批处理）"""
         existing_ids = set()
         cursor = None
         try:
-            cursor = self.conn.cursor()
-            cursor.execute("SELECT DISTINCT idcard FROM get_getpersonaldoc")
+            cursor = conn.cursor()
+            cursor.execute(f"SELECT DISTINCT idcard FROM {table_name}")
 
             while True:
-                batch = cursor.fetchmany(Config.IDCARD_BATCH)
+                batch = cursor.fetchmany(10000)
                 if not batch:
                     break
                 existing_ids.update(row[0] for row in batch)
                 logger.info(f"已加载 {len(existing_ids)} 个idcard")
+                # 定期释放内存
+                if len(existing_ids) % 100000 == 0:
+                    time.sleep(0.1)
 
             logger.info(f"共获取 {len(existing_ids)} 个唯一idcard")
             return existing_ids
@@ -99,112 +92,132 @@ class DataImporter:
             if cursor:
                 cursor.close()
 
-    def safe_delete_file(self, filepath):
-        """安全删除文件"""
+
+class DataImporter:
+    """数据导入处理器"""
+
+    def __init__(self,table_name):
+        self.table_name = table_name
+        self.stats = {
+            'total': 0,
+            'imported': 0,
+            'new_idcard': 0,
+            'existing_idcard': 0,
+            'duplicate': 0,
+            'error': 0,
+            'deleted': 0,
+            'duplicate_deleted': 0,
+            'start_time': time.time()
+        }
+
+    def process_batch(self, batch_files, existing_ids):
+        """处理文件批次（线程安全版本）"""
+        batch_stats = {
+            'imported': 0,
+            'new_idcard': 0,
+            'existing_idcard': 0,
+            'duplicate': 0,
+            'error': 0,
+            'deleted': 0,
+            'duplicate_deleted': 0
+        }
+
+        # 每个线程使用独立连接
+        conn = None
         try:
-            logger.debug(f"尝试删除文件: {filepath}")
-            logger.debug(f"文件存在: {os.path.exists(filepath)}")
-            logger.debug(f"文件权限: {oct(os.stat(filepath).st_mode)[-3:]}")
+            conn = DatabaseManager.create_connection()
+            insert_data = []
+            delete_files = []
 
-            if os.path.exists(filepath):
-                os.remove(filepath)
-                logger.info(f"成功删除文件: {filepath}")
-                return True
-            logger.warning(f"文件不存在: {filepath}")
-            return False
-        except Exception as e:
-            logger.error(f"删除文件失败 {filepath}: {str(e)}")
-            return False
+            for filepath in batch_files:
+                try:
+                    with open(filepath, 'r', encoding='utf-8') as f:
+                        data_content = f.read()
 
-    def process_file(self, filepath, existing_ids):
-        """处理单个文件"""
-        idcard = os.path.splitext(os.path.basename(filepath))[0]
-        should_delete = False  # 标记是否需要删除文件
-        result = False
-        reason = 'error'
-        for attempt in range(Config.MAX_RETRIES):
-            cursor = None
-            try:
-                # 读取文件内容
-                with open(filepath, 'r', encoding='utf-8') as f:
-                    data_content = f.read()
+                    idcard = os.path.splitext(os.path.basename(filepath))[0]
+                    file_mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
 
-                file_mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
-                cursor = self.conn.cursor()
-
-                # idcard不存在则直接导入
-                if idcard not in existing_ids:
-                    try:
+                    # 检查是否已存在（使用当前连接）
+                    with conn.cursor() as cursor:
                         cursor.execute(
-                            """INSERT INTO get_getpersonaldoc 
-                            (idcard, data, create_time, update_time, is_delete)
-                            VALUES (%s, %s, %s, %s, 0)""",
-                            (idcard, data_content, file_mtime, datetime.now())
+                            f"""SELECT 1 FROM {self.table_name} 
+                            WHERE idcard=%s AND data=%s LIMIT 1""",
+                            (idcard, data_content)
                         )
-                        existing_ids.add(idcard)
-                        result, reason = True, "new_idcard"
-                        should_delete = True  # 导入成功，标记删除
-                        break
-                    except MySQLdb.IntegrityError:
-                        self.conn.rollback()
-                        existing_ids.add(idcard)
-                        reason = "duplicate"
+                        exists = cursor.fetchone()
+
+                    if exists:
+                        batch_stats['duplicate'] += 1
+                        if Config.DELETE_PROCESSED_FILES:
+                            delete_files.append(filepath)
+                            batch_stats['duplicate_deleted'] += 1
                         continue
 
-                # 情况2：idcard存在 - 检查是否已存在相同记录
-                cursor.execute(
-                    """SELECT 1 FROM get_getpersonaldoc 
-                    WHERE idcard=%s AND data=%s LIMIT 1""",
-                    (idcard, data_content)
-                )
-                if cursor.fetchone():
-                    result, reason = False, "duplicate"
-                    should_delete = True  # 重复记录，标记删除
-                    break
-                else:
-                    # 插入新记录
-                    cursor.execute(
-                        """INSERT INTO get_getpersonaldoc 
+                    # 准备插入数据
+                    insert_data.append((
+                        idcard, data_content, file_mtime, datetime.now()
+                    ))
+
+                    # 更新统计
+                    if idcard in existing_ids:
+                        batch_stats['existing_idcard'] += 1
+                    else:
+                        batch_stats['new_idcard'] += 1
+                        existing_ids.add(idcard)
+
+                    if Config.DELETE_PROCESSED_FILES:
+                        delete_files.append(filepath)
+                        batch_stats['deleted'] += 1
+
+                except Exception as e:
+                    logger.error(f"处理文件 {filepath} 失败: {e}")
+                    batch_stats['error'] += 1
+
+            # 批量插入
+            if insert_data:
+                with conn.cursor() as cursor:
+                    cursor.executemany(
+                        f"""INSERT INTO {self.table_name} 
                         (idcard, data, create_time, update_time, is_delete)
                         VALUES (%s, %s, %s, %s, 0)""",
-                        (idcard, data_content, file_mtime, datetime.now())
+                        insert_data
                     )
-                    result, reason = True, "existing_idcard"
-                    should_delete = True
-                    break
+                    batch_stats['imported'] = len(insert_data)
+                conn.commit()
 
-            except MySQLdb.OperationalError as e:
-                logger.error(f"数据库操作失败(尝试 {attempt + 1}): {e}")
-                if attempt < Config.MAX_RETRIES - 1:
-                    time.sleep(Config.RETRY_DELAY)
-                    self.conn.ping(True)
-                    continue
-                raise
+            # 批量删除文件
+            if delete_files:
+                actual_deleted = self._batch_delete_files(delete_files)
+                if actual_deleted != len(delete_files):
+                    logger.warning(f"预期删除 {len(delete_files)} 文件，实际删除 {actual_deleted}")
+
+        except Exception as e:
+            logger.error(f"批次处理失败: {e}")
+            if conn:
+                conn.rollback()
+            batch_stats['error'] += len(batch_files)
+        finally:
+            if conn:
+                conn.close()
+
+        return batch_stats
+
+    def _batch_delete_files(self, filepaths):
+        """批量删除文件"""
+        deleted_count = 0
+        for filepath in filepaths:
+            try:
+                if os.path.exists(filepath):
+                    os.remove(filepath)
+                    deleted_count += 1
             except Exception as e:
-                logger.error(f"处理文件 {filepath} 失败: {e}")
-                reason = "error"
-                break
-            finally:
-                if cursor:
-                    cursor.close()
-        # 根据条件删除文件
-        if Config.DELETE_PROCESSED_FILES and should_delete:
-            if self.safe_delete_file(filepath):
-                if reason == "duplicate":
-                    self.stats['duplicate_deleted'] += 1
-                else:
-                    self.stats['deleted'] +=1
-            logger.debug(f"删除文件 {filepath}")
-
-        return result, reason
+                logger.error(f"删除文件失败 {filepath}: {e}")
+        return deleted_count
 
     def import_data(self, directory):
         """主导入方法"""
         try:
-            self.create_db_connection()
-            existing_ids = self.get_existing_ids()
-
-            # 获取文件列表
+            # 获取文件列表（使用生成器节省内存）
             txt_files = [
                 os.path.join(directory, f)
                 for f in os.listdir(directory)
@@ -212,80 +225,124 @@ class DataImporter:
             ]
             self.stats['total'] = len(txt_files)
 
-            # 分批处理
-            for i in range(0, self.stats['total'], Config.BATCH_SIZE):
-                batch = txt_files[i:i + Config.BATCH_SIZE]
-                logger.info(f"处理批次 {i // Config.BATCH_SIZE + 1}: {len(batch)} 个文件")
+            if not txt_files:
+                logger.info("没有找到可处理的.txt文件")
+                return self.stats
 
-                for j, filepath in enumerate(batch, 1):
-                    try:
-                        imported, reason = self.process_file(filepath, existing_ids)
-                        self.stats[reason] += 1
-                        if imported:
-                            self.stats['imported'] += 1
+            logger.info(f"开始处理 {self.stats['total']} 个文件...")
+            logger.info(f"目标表：{self.table_name}")
+            logger.info(f"当前内存使用: {self._get_memory_usage()}MB")
 
-                        # 定期提交
-                        if j % Config.COMMIT_INTERVAL == 0:
-                            self.conn.commit()
-                            self._log_stats()
+            # 主数据库连接用于获取existing_ids
+            main_conn = DatabaseManager.create_connection()
+            existing_ids = DatabaseManager.get_existing_ids(main_conn,self.table_name)
+            main_conn.close()
 
-                    except Exception as e:
-                        logger.error(f"处理失败 {filepath}: {e}")
-                        self.stats['error'] += 1
-                        self.conn.rollback()
+            # 多线程处理
+            with ThreadPoolExecutor(max_workers=Config.MAX_WORKERS) as executor:
+                futures = []
+                for i in range(0, self.stats['total'], Config.BATCH_SIZE):
+                    batch = txt_files[i:i + Config.BATCH_SIZE]
+                    future = executor.submit(
+                        self.process_batch,
+                        batch,
+                        existing_ids  # 每个线程会创建自己的连接
+                    )
+                    futures.append(future)
+                    # 控制内存使用
+                    if len(futures) >= Config.MAX_WORKERS * 2:
+                        self._process_futures(futures)
 
-                # 批次结束提交
-                self.conn.commit()
-                self._log_stats()
-                time.sleep(1)  # 批次间暂停
+                # 处理剩余任务
+                self._process_futures(futures)
 
             return self.stats
 
+        except Exception as e:
+            logger.error(f"导入过程发生严重错误: {e}")
+            raise
         finally:
-            if self.conn:
-                self.conn.close()
+            self._log_final_stats()
 
-    def _log_stats(self):
-        """记录统计信息"""
+    def _process_futures(self, futures):
+        """处理已完成的任务"""
+        for future in as_completed(futures):
+            batch_stats = future.result()
+            self._update_stats(batch_stats)
+            self._log_progress()
+            # 从列表中移除已处理的任务
+            futures.remove(future)
+
+    def _update_stats(self, batch_stats):
+        """更新统计信息"""
+        for k, v in batch_stats.items():
+            self.stats[k] += v
+
+    def _log_progress(self):
+        """记录进度"""
+        elapsed = time.time() - self.stats['start_time']
+        files_processed = self.stats['imported'] + self.stats['duplicate'] + self.stats['error']
+        progress = files_processed / self.stats['total']
+
         logger.info(
-            f"进度: {self.stats['imported'] + self.stats['duplicate'] + self.stats['error']}/{self.stats['total']} | "
-            f"新增: {self.stats['imported']} (新idcard: {self.stats['new_idcard']}, 已有idcard: {self.stats['existing_idcard']}) | "
-            f"重复记录: {self.stats['duplicate']} (已删除文件: {self.stats['duplicate_deleted']}) | "
+            f"进度: {files_processed}/{self.stats['total']} ({progress:.1%}) | "
+            f"新增: {self.stats['imported']} | "
+            f"重复: {self.stats['duplicate']} | "
             f"错误: {self.stats['error']} | "
-            f"总删除文件: {self.stats['deleted'] + self.stats['duplicate_deleted']}"
+            f"删除: {self.stats['deleted'] + self.stats['duplicate_deleted']} | "
+            f"内存: {self._get_memory_usage()}MB | "
+            f"耗时: {elapsed:.1f}s"
         )
+
+    def _log_final_stats(self):
+        """记录最终统计"""
+        elapsed = time.time() - self.stats['start_time']
+        logger.info("\n导入完成!")
+        logger.info(f"目标表: {self.table_name}")
+        logger.info(f"总耗时: {elapsed:.2f}秒")
+        logger.info(f"总文件数: {self.stats['total']}")
+        logger.info(
+            f"成功导入: {self.stats['imported']} "
+            f"(新idcard: {self.stats['new_idcard']}, "
+            f"已有idcard新数据: {self.stats['existing_idcard']})"
+        )
+        logger.info(f"跳过重复记录: {self.stats['duplicate']} (已删除文件: {self.stats['duplicate_deleted']})")
+        logger.info(f"失败文件: {self.stats['error']}")
+        logger.info(f"总删除文件数: {self.stats['deleted'] + self.stats['duplicate_deleted']}")
+        logger.info(f"峰值内存使用: {self._get_memory_usage()}MB")
+
+    @staticmethod
+    def _get_memory_usage():
+        """获取当前进程内存使用(MB)"""
+        return psutil.Process().memory_info().rss / 1024 / 1024
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python import_script.py <directory> [--keep-files]")
+    if len(sys.argv) < 3:
+        print("Usage: python import_script.py <directory> <table_name> [--keep-files]")
+        print("Arguments:")
+        print("<directoyr> 包含.txt 文件的目录路径（必填）")
+        print("<table_name> 目标数据库表名（必填）")
         print("Options:")
         print("  --keep-files  保留所有源文件(不删除)")
         sys.exit(1)
 
-    # 解析参数
     directory = sys.argv[1]
+    table_name = sys.argv[2]
     Config.DELETE_PROCESSED_FILES = "--keep-files" not in sys.argv
 
     if not os.path.isdir(directory):
         print(f"错误: 目录不存在 - {directory}")
         sys.exit(1)
 
+    if not table_name.strip():
+        print("错误: 表名不能为空")
+        sys.exit(1)
+
     try:
-        start_time = time.time()
-        importer = DataImporter()
+        importer = DataImporter(table_name)
         stats = importer.import_data(directory)
-
-        logger.info("\n导入完成!")
-        logger.info(f"总耗时: {time.time() - start_time:.2f}秒")
-        logger.info(f"总文件数: {stats['total']}")
-
-        logger.info(
-            f"成功导入: {stats['imported']} (新idcard: {stats['new_idcard']}, 已有idcard新数据: {stats['existing_idcard']})")
-        logger.info(f"跳过重复记录: {stats['duplicate']} (已删除文件: {stats['duplicate_deleted']})")
-        logger.info(f"失败文件: {stats['error']}")
-        logger.info(f"总删除文件数: {stats['deleted'] + stats['duplicate_deleted']}")
-
+        sys.exit(0 if stats['error'] == 0 else 1)
     except Exception as e:
         logger.error(f"导入过程发生严重错误: {e}")
         sys.exit(1)
